@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no,viewport-fit=cover"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Daily Wellness"/>
+<meta name="theme-color" content="#080808"/>
+<title>Daily Wellness</title>
+<style>
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;background:#080808;-webkit-font-smoothing:antialiased}
+  #root{height:100%}
+  #splash{position:fixed;inset:0;background:#080808;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:999;gap:16px}
+  #splash-title{font-family:'Georgia',serif;font-size:22px;font-weight:700;color:#f0ede8;letter-spacing:.01em}
+  #splash-sub{font-family:'Menlo','Courier New',monospace;font-size:9px;color:#484848;text-transform:uppercase;letter-spacing:.14em}
+  input::placeholder{color:#2a2a2a}
+  ::-webkit-scrollbar{display:none}
+  button{-webkit-tap-highlight-color:transparent;cursor:pointer;font-family:inherit}
+  input{-webkit-appearance:none;-webkit-border-radius:0}
+</style>
+</head>
+<body>
+<div id="splash">
+  <div id="splash-title">Daily Wellness</div>
+  <div id="splash-sub">Loading…</div>
+</div>
+<div id="root"></div>
+
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script type="text/babel">
+const {useState,useEffect,useCallback,useRef}=React;
+
+/* ─── COLOURS ─── */
+const C={
+  bg:'#080808',surface:'#101010',surface2:'#161616',
+  border:'#1c1c1c',border2:'#282828',
+  text:'#f0ede8',muted:'#484848',muted2:'#333333',
+  green:'#22c55e',greenBg:'#050f08',greenBd:'#0f3320',
+  gold:'#f0a500',goldBg:'#0f0800',goldBd:'#2e1e00',
+  red:'#ef4444',redBg:'#0f0404',redBd:'#2e0e0e',
+};
+const T={
+  mono:"'Menlo','Monaco','Courier New',monospace",
+  serif:"'Georgia','Times New Roman',serif",
+  sans:"-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+};
+
+/* ─── QUOTES ─── */
+const COMPLIMENTS=[
+  "Exceptional week. You're building something extraordinary.",
+  "You showed up every single day. That's everything.",
+  "Consistency like this changes lives. Keep going.",
+  "Outstanding. Your future self thanks you deeply.",
+  "You made it look effortless. That's mastery.",
+];
+const MOTIVATORS=[
+  "Every champion was once a beginner who refused to quit.",
+  "Small progress is still progress. Restart tomorrow.",
+  "The comeback is always stronger than the setback.",
+  "You don't need to be perfect — just keep moving.",
+  "Rest if you must, but never, ever quit.",
+];
+
+/* ─── DATE UTILS ─── */
+function localToday(){
+  const d=new Date();
+  return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+}
+function fmtWeekday(ds){return new Date(ds+'T12:00:00').toLocaleDateString('en-GB',{weekday:'long'});}
+function fmtLong(ds){return new Date(ds+'T12:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'});}
+function fmtShort(ds){return new Date(ds+'T12:00:00').toLocaleDateString('en-GB',{weekday:'short'}).slice(0,3);}
+function weekOf(ds){
+  const d=new Date(ds+'T12:00:00'),dow=d.getDay();
+  const m=new Date(d);m.setDate(d.getDate()-(dow===0?6:dow-1));
+  return Array.from({length:7},(_,i)=>{
+    const n=new Date(m);n.setDate(m.getDate()+i);
+    return [n.getFullYear(),String(n.getMonth()+1).padStart(2,'0'),String(n.getDate()).padStart(2,'0')].join('-');
+  });
+}
+function calcStreak(recs,tasks,restUsed,today){
+  if(!tasks.length)return 0;
+  let s=0,ci=0;
+  const d=new Date(today+'T12:00:00');
+  for(let i=0;i<366;i++){
+    const ds=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+    if(ds>today){d.setDate(d.getDate()-1);continue;}
+    const done=(recs[ds]?.completedIds||[]).length;
+    if(done>=tasks.length){s++;ci=0;}
+    else if((restUsed||[]).includes(ds)){ci=0;}
+    else{if(++ci>=2)break;}
+    d.setDate(d.getDate()-1);
+  }
+  return s;
+}
+
+/* ─── STORAGE (localStorage) ─── */
+function load(key,fallback){try{const v=localStorage.getItem(key);return v?JSON.parse(v):fallback;}catch{return fallback;}}
+function save(key,val){try{localStorage.setItem(key,JSON.stringify(val));}catch{}}
+
+/* ─── STYLE ATOMS ─── */
+const lbl={fontFamily:T.mono,fontSize:9,color:C.muted,textTransform:'uppercase',letterSpacing:'0.14em',marginBottom:4};
+const hd={fontFamily:T.serif,fontSize:24,fontWeight:700,color:C.text,marginBottom:4};
+const smbtn={border:'none',borderRadius:7,padding:'7px 10px',fontSize:13,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center'};
+
+/* ─── PROGRESS RING ─── */
+function Ring({pct}){
+  const r=46,cx=58,cy=58,sw=8,circ=2*Math.PI*r,fill=(pct/100)*circ;
+  const col=pct===100?C.green:pct>=50?'#484848':C.border2;
+  return(
+    <svg width={116} height={116} style={{flexShrink:0}}>
+      <circle cx={cx} cy={cy} r={r} fill="none" stroke={C.border2} strokeWidth={sw}/>
+      <circle cx={cx} cy={cy} r={r} fill="none" stroke={col} strokeWidth={sw}
+        strokeDasharray={`${fill} ${circ-fill}`} strokeDashoffset={circ/4} strokeLinecap="round"
+        style={{transition:'stroke-dasharray .5s ease,stroke .3s ease'}}/>
+      <text x={cx} y={cy-3} textAnchor="middle" fontFamily={T.mono} fontSize={20} fontWeight={700} fill={pct===100?C.green:C.text}>{pct}%</text>
+      <text x={cx} y={cy+14} textAnchor="middle" fontFamily={T.mono} fontSize={8} letterSpacing={2} fill={C.muted}>DONE</text>
+    </svg>
+  );
+}
+
+/* ─── TODAY TAB ─── */
+function TodayTab({today,tasks,doneIds,streak,pct,restAvail,restUsed,onToggle,onRest}){
+  return(
+    <div>
+      <div style={{marginBottom:22}}>
+        <div style={lbl}>{fmtWeekday(today)}</div>
+        <div style={{fontFamily:T.serif,fontSize:26,fontWeight:700,lineHeight:1.2,color:C.text}}>{fmtLong(today)}</div>
+      </div>
+
+      <div style={{display:'flex',gap:12,marginBottom:24,alignItems:'stretch'}}>
+        {/* Streak card */}
+        <div style={{flex:1,background:C.goldBg,border:`1px solid ${C.goldBd}`,borderRadius:14,padding:'16px 16px 14px',display:'flex',flexDirection:'column'}}>
+          <div style={lbl}>🔥 Streak</div>
+          <div style={{fontFamily:T.serif,fontSize:54,fontWeight:700,color:C.gold,lineHeight:1,flex:1,display:'flex',alignItems:'flex-end',paddingBottom:2}}>{streak}</div>
+          <div style={{fontFamily:T.mono,fontSize:9,color:'#5a3a00',letterSpacing:2,marginTop:2,marginBottom:restAvail>0?10:0}}>{streak===1?'DAY':'DAYS'}</div>
+          {restAvail>0&&(
+            <button onClick={!restUsed?onRest:undefined} style={{
+              background:restUsed?'transparent':'#1e0e00',
+              border:`1px solid ${restUsed?C.muted2:C.gold}`,
+              color:restUsed?C.muted:C.gold,
+              borderRadius:8,padding:'6px 0',fontSize:9,
+              fontFamily:T.mono,cursor:restUsed?'default':'pointer',
+              textTransform:'uppercase',letterSpacing:'0.08em',width:'100%',
+            }}>{restUsed?'Rest used':`Use rest (${restAvail})`}</button>
+          )}
+          {streak>0&&streak%20===0&&<div style={{marginTop:8,fontFamily:T.mono,fontSize:8,color:C.gold,textAlign:'center',letterSpacing:1}}>★ 20-DAY MILESTONE ★</div>}
+        </div>
+        <Ring pct={pct}/>
+      </div>
+
+      <div style={{borderTop:`1px solid ${C.border}`,marginBottom:18}}/>
+
+      {tasks.length===0
+        ?<div style={{textAlign:'center',color:C.muted,fontFamily:T.mono,fontSize:11,marginTop:52,lineHeight:2.2}}>No activities added yet.<br/>Go to Tasks to get started.</div>
+        :<div style={{display:'flex',flexDirection:'column',gap:7}}>
+          {tasks.map((t,i)=>{
+            const done=doneIds.includes(t.id);
+            return(
+              <button key={t.id} onClick={()=>onToggle(t.id)} style={{
+                background:done?C.greenBg:C.surface,
+                border:`1px solid ${done?C.greenBd:C.border}`,
+                borderRadius:12,padding:'14px 14px',
+                display:'flex',alignItems:'center',gap:12,
+                textAlign:'left',width:'100%',
+                transition:'background .2s,border-color .2s',
+              }}>
+                <span style={{fontFamily:T.mono,fontSize:10,color:C.muted,minWidth:22,textAlign:'right',flexShrink:0}}>{i+1}.</span>
+                <span style={{flex:1,fontSize:15,fontFamily:T.sans,fontWeight:500,color:done?C.green:C.text,textDecoration:done?'line-through':'none',opacity:done?.8:1,transition:'color .2s'}}>{t.name}</span>
+                <div style={{width:26,height:26,flexShrink:0,borderRadius:7,border:`2px solid ${done?C.green:C.border2}`,background:done?C.green:'transparent',display:'flex',alignItems:'center',justifyContent:'center',transition:'all .2s'}}>
+                  {done&&<span style={{color:'#000',fontSize:14,fontWeight:900,lineHeight:1}}>✓</span>}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      }
+
+      {pct===100&&tasks.length>0&&(
+        <div style={{marginTop:20,padding:'18px 20px',border:`1px solid ${C.greenBd}`,borderRadius:14,background:C.greenBg,textAlign:'center'}}>
+          <div style={{fontFamily:T.serif,fontSize:18,color:C.green,marginBottom:6}}>All done for today. ✦</div>
+          <div style={{fontFamily:T.mono,fontSize:9,color:'#1a5a2a',textTransform:'uppercase',letterSpacing:2}}>Come back tomorrow</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ─── MANAGE TAB ─── */
+function ManageTab({tasks,newName,editId,editName,onNameChange,onAdd,onStartEdit,onEditName,onSaveEdit,onCancelEdit,onDelete}){
+  return(
+    <div>
+      <div style={hd}>Your Tasks</div>
+      <div style={{...lbl,marginBottom:22}}>{tasks.length} {tasks.length===1?'activity':'activities'}</div>
+      <div style={{display:'flex',gap:8,marginBottom:24}}>
+        <input value={newName} onChange={e=>onNameChange(e.target.value)}
+          onKeyDown={e=>e.key==='Enter'&&onAdd()}
+          placeholder="Add a wellness activity..."
+          style={{flex:1,background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,padding:'13px 14px',color:C.text,fontSize:15,fontFamily:T.sans,outline:'none'}}/>
+        <button onClick={onAdd} style={{background:C.text,color:C.bg,border:'none',borderRadius:10,padding:'0 18px',fontWeight:700,fontSize:24}}>+</button>
+      </div>
+      {tasks.length===0
+        ?<div style={{textAlign:'center',color:C.muted,fontFamily:T.mono,fontSize:11,marginTop:52,lineHeight:2.2}}>No activities yet.<br/>Add one above to begin.</div>
+        :<div style={{display:'flex',flexDirection:'column',gap:7}}>
+          {tasks.map((t,i)=>(
+            <div key={t.id} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,padding:'12px 14px'}}>
+              {editId===t.id
+                ?<div style={{display:'flex',gap:8}}>
+                  <input value={editName} onChange={e=>onEditName(e.target.value)}
+                    onKeyDown={e=>e.key==='Enter'&&onSaveEdit()} autoFocus
+                    style={{flex:1,background:C.surface2,border:`1px solid ${C.border2}`,borderRadius:7,padding:'8px 10px',color:C.text,fontSize:14,fontFamily:T.sans,outline:'none'}}/>
+                  <button onClick={onSaveEdit} style={{...smbtn,background:C.greenBg,color:C.green,border:`1px solid ${C.greenBd}`}}>✓</button>
+                  <button onClick={onCancelEdit} style={{...smbtn,background:C.surface2,color:C.muted,border:`1px solid ${C.border2}`}}>✕</button>
+                </div>
+                :<div style={{display:'flex',alignItems:'center',gap:10}}>
+                  <span style={{fontFamily:T.mono,fontSize:10,color:C.muted,minWidth:18,flexShrink:0}}>{i+1}</span>
+                  <span style={{flex:1,fontSize:15,color:C.text,fontFamily:T.sans}}>{t.name}</span>
+                  <button onClick={()=>onStartEdit(t)} style={{...smbtn,background:C.surface2,color:C.muted,border:`1px solid ${C.border}`}}>✎</button>
+                  <button onClick={()=>onDelete(t.id)} style={{...smbtn,background:C.redBg,color:C.red,border:`1px solid ${C.redBd}`}}>✕</button>
+                </div>}
+            </div>
+          ))}
+        </div>}
+    </div>
+  );
+}
+
+/* ─── WEEK TAB ─── */
+function WeekTab({wd,avg,good,quote,today}){
+  return(
+    <div>
+      <div style={hd}>This Week</div>
+      <div style={{...lbl,marginBottom:26}}>Mon – Sun</div>
+      <div style={{display:'flex',gap:7,marginBottom:28,alignItems:'flex-end'}}>
+        {wd.map((d,i)=>{
+          const fut=d.date>today,isNow=d.date===today;
+          const bc=fut?'transparent':d.pct>=80?C.green:d.pct>0?'#3a3a3a':'#141414';
+          const pc=fut?'transparent':d.pct>=80?C.green:d.pct>0?C.muted:'transparent';
+          return(
+            <div key={d.date} style={{flex:1,display:'flex',flexDirection:'column',alignItems:'center',gap:5}}>
+              <div style={{fontFamily:T.mono,fontSize:8,color:pc,height:11,display:'flex',alignItems:'center'}}>
+                {!fut&&d.pct>0?`${d.pct}%`:''}
+              </div>
+              <div style={{width:'100%',height:84,background:'#0c0c0c',borderRadius:5,position:'relative',overflow:'hidden',border:`1px solid ${isNow?C.border2:'transparent'}`}}>
+                <div style={{position:'absolute',bottom:0,left:0,right:0,height:fut?0:`${d.pct}%`,background:bc,borderRadius:5,transition:'height .5s cubic-bezier(.4,0,.2,1)'}}/>
+              </div>
+              <div style={{fontFamily:T.mono,fontSize:8,textTransform:'uppercase',letterSpacing:1,color:isNow?C.text:C.muted}}>{fmtShort(d.date)}</div>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:14,padding:'16px 20px',display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
+        <div>
+          <div style={lbl}>Weekly Average</div>
+          <div style={{fontFamily:T.serif,fontSize:48,fontWeight:700,lineHeight:1,color:avg>=80?C.green:avg>0?C.red:C.muted}}>{avg}%</div>
+        </div>
+        <div style={{fontSize:28,color:avg>=80?C.green:avg>0?C.red:C.muted}}>{avg>=80?'★':'◇'}</div>
+      </div>
+      <div style={{background:good?C.greenBg:C.redBg,border:`1px solid ${good?C.greenBd:C.redBd}`,borderRadius:14,padding:'20px'}}>
+        <div style={{fontFamily:T.serif,fontSize:15,lineHeight:1.65,fontStyle:'italic',color:good?C.green:C.red,marginBottom:10}}>"{quote}"</div>
+        <div style={{fontFamily:T.mono,fontSize:9,color:good?'#1a5a2a':'#5a1a1a',textTransform:'uppercase',letterSpacing:2}}>{good?'✦ Outstanding week':'◇ Keep going'}</div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── APP ─── */
+function App(){
+  const [tab,setTab]=useState('today');
+  const [tasks,setTasks]=useState(()=>load('dw_tasks_v2',[]));
+  const [recs,setRecs]=useState(()=>load('dw_recs_v2',{}));
+  const [meta,setMeta]=useState(()=>load('dw_meta_v2',{restEarned:0,restUsed:[],lastKnownStreak:0,milestonesInStreak:0}));
+  const [newName,setNewName]=useState('');
+  const [editId,setEditId]=useState(null);
+  const [editName,setEditName]=useState('');
+
+  const TODAY=localToday();
+  const doneIds=recs[TODAY]?.completedIds||[];
+  const doneCount=doneIds.length;
+  const pct=tasks.length?Math.round(doneCount/tasks.length*100):0;
+  const streak=calcStreak(recs,tasks,meta.restUsed,TODAY);
+  const restAvail=meta.restEarned-meta.restUsed.length;
+  const restUsed=meta.restUsed.includes(TODAY);
+
+  /* milestone check */
+  useEffect(()=>{
+    const s=calcStreak(recs,tasks,meta.restUsed,TODAY);
+    let nm={...meta};
+    if(s<nm.lastKnownStreak&&nm.lastKnownStreak>0)nm.milestonesInStreak=0;
+    const nM=Math.floor(s/20);
+    if(nM>nm.milestonesInStreak){nm.restEarned+=nM-nm.milestonesInStreak;nm.milestonesInStreak=nM;}
+    nm.lastKnownStreak=s;
+    if(JSON.stringify(nm)!==JSON.stringify(meta)){setMeta(nm);save('dw_meta_v2',nm);}
+  },[doneCount,tasks.length]);
+
+  /* week */
+  const wDates=weekOf(TODAY);
+  const wd=wDates.map(d=>({date:d,pct:tasks.length?Math.round(((recs[d]?.completedIds||[]).length/tasks.length)*100):0}));
+  const past=wd.filter(d=>d.date<=TODAY);
+  const avg=past.length?Math.round(past.reduce((s,d)=>s+d.pct,0)/past.length):0;
+  const good=avg>=80;
+  const qi=Math.abs(parseInt(wDates[0].slice(-2),10))%5;
+  const quote=good?COMPLIMENTS[qi]:MOTIVATORS[qi];
+
+  /* actions */
+  const toggleTask=id=>{
+    const ids=doneIds.includes(id)?doneIds.filter(x=>x!==id):[...doneIds,id];
+    const nr={...recs,[TODAY]:{completedIds:ids}};setRecs(nr);save('dw_recs_v2',nr);
+  };
+  const addTask=()=>{
+    if(!newName.trim())return;
+    const nt=[...tasks,{id:Date.now().toString(),name:newName.trim()}];
+    setTasks(nt);setNewName('');save('dw_tasks_v2',nt);
+  };
+  const deleteTask=id=>{
+    const nt=tasks.filter(t=>t.id!==id);setTasks(nt);save('dw_tasks_v2',nt);
+    const nr=Object.fromEntries(Object.entries(recs).map(([d,r])=>[d,{completedIds:(r.completedIds||[]).filter(c=>c!==id)}]));
+    setRecs(nr);save('dw_recs_v2',nr);
+  };
+  const saveEdit=()=>{
+    if(!editName.trim())return;
+    const nt=tasks.map(t=>t.id===editId?{...t,name:editName.trim()}:t);
+    setTasks(nt);setEditId(null);setEditName('');save('dw_tasks_v2',nt);
+  };
+  const useRest=()=>{
+    if(restAvail<=0||restUsed)return;
+    const nm={...meta,restUsed:[...meta.restUsed,TODAY]};
+    setMeta(nm);save('dw_meta_v2',nm);
+  };
+
+  const NAV=[
+    {id:'today',icon:'◎',label:'Today'},
+    {id:'manage',icon:'≡',label:'Tasks'},
+    {id:'week',icon:'▦',label:'Week'},
+  ];
+
+  return(
+    <div style={{fontFamily:T.sans,background:C.bg,color:C.text,height:'100vh',maxWidth:430,margin:'0 auto',display:'flex',flexDirection:'column',position:'relative'}}>
+      {/* Header */}
+      <div style={{padding:'16px 22px 14px',borderBottom:`1px solid ${C.border}`,display:'flex',justifyContent:'space-between',alignItems:'center',flexShrink:0}}>
+        <div style={{fontFamily:T.serif,fontSize:18,fontWeight:700,color:C.text,letterSpacing:'.01em'}}>Daily Wellness</div>
+        {streak>0&&<div style={{fontFamily:T.mono,fontSize:12,color:C.gold}}>🔥 {streak}</div>}
+      </div>
+
+      {/* Scrollable content */}
+      <div style={{flex:1,overflowY:'auto',overflowX:'hidden',padding:'22px 22px 90px',WebkitOverflowScrolling:'touch'}}>
+        {tab==='today'&&<TodayTab today={TODAY} tasks={tasks} doneIds={doneIds} streak={streak} pct={pct} restAvail={restAvail} restUsed={restUsed} onToggle={toggleTask} onRest={useRest}/>}
+        {tab==='manage'&&<ManageTab tasks={tasks} newName={newName} editId={editId} editName={editName} onNameChange={setNewName} onAdd={addTask} onStartEdit={t=>{setEditId(t.id);setEditName(t.name);}} onEditName={setEditName} onSaveEdit={saveEdit} onCancelEdit={()=>{setEditId(null);setEditName('');}} onDelete={deleteTask}/>}
+        {tab==='week'&&<WeekTab wd={wd} avg={avg} good={good} quote={quote} today={TODAY}/>}
+      </div>
+
+      {/* Bottom nav */}
+      <div style={{position:'fixed',bottom:0,left:'50%',transform:'translateX(-50%)',width:'100%',maxWidth:430,background:'#090909',borderTop:`1px solid ${C.border}`,display:'flex',paddingBottom:'env(safe-area-inset-bottom,10px)'}}>
+        {NAV.map(({id,icon,label})=>(
+          <button key={id} onClick={()=>setTab(id)} style={{
+            flex:1,background:'none',border:'none',
+            color:tab===id?C.text:C.muted,
+            display:'flex',flexDirection:'column',alignItems:'center',gap:4,
+            padding:'10px 0 6px',fontFamily:T.mono,fontSize:9,
+            textTransform:'uppercase',letterSpacing:'0.1em',transition:'color .2s',
+            borderTop:`2px solid ${tab===id?C.text:'transparent'}`,
+          }}>
+            <span style={{fontSize:20,lineHeight:1}}>{icon}</span>
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+document.getElementById('splash').style.display='none';
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
